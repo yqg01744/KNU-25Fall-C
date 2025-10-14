@@ -8,22 +8,23 @@ void print_usage(const char *program_name) {
 }
 
 int main(int argc, char *argv[]) {
-     if (argc != 4) {
+    if (argc != 4) {
         print_usage(argv[0]);
         return 1; 
     }
     
-   char op = argv[2][0];
+    double a = atof(argv[1]);  // 이 라인이 빠져있었습니다!
+    char op = argv[2][0];
     double b = atof(argv[3]);
     double result = 0.0; 
     
-  if (strlen(argv[2]) != 1) {
+    if (strlen(argv[2]) != 1) {
         fprintf(stderr, "Error: Operator must be a single character.\n");
         print_usage(argv[0]);
         return 1;
     }
-
-  switch(op) {
+    
+    switch(op) {
         case '+':
             result = a + b;
             break;
@@ -34,7 +35,7 @@ int main(int argc, char *argv[]) {
             result = a * b;
             break;
         case '/':
-           if (b == 0.0) {
+            if (b == 0.0) {
                 fprintf(stderr, "Error: Division by zero is not allowed.\n");
                 return 1; 
             }
@@ -45,8 +46,8 @@ int main(int argc, char *argv[]) {
             print_usage(argv[0]);
             return 1; 
     }
-
-   printf("Result: %g\n", result);
+    
+    printf("Result: %g\n", result);
     
     return 0; 
 }
