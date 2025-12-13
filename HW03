@@ -1,0 +1,157 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <signal.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <time.h>
+
+#define PROC_N 10
+#define SLICE  3
+
+typedef enum { ST_RDY, ST_RUN, ST_BLK, ST_END } pstate;
+
+typedef struct {
+    pid_t pid;
+    pstate st;
+    int slice_left;
+    int io_wait;
+    int waited;
+} PInfo;
+
+static PInfo P[PROC_N];
+static int q[PROC_N], qh=0, qt=0, qs=0;
+static int cpu = -1;
+static int done = 0;
+static int ticks = 0;
+
+static void q_push(int x){
+    if(qs>=PROC_N) return;
+    q[qt]=x; qt=(qt+1)%PROC_N; qs++;
+}
+static int q_pop(void){
+    if(qs==0) return -1;
+    int x=q[qh]; qh=(qh+1)%PROC_N; qs--; return x;
+}
+
+static void child_step(int sig){
+    static int burst = -1;
+    if(burst < 0) burst = (rand()%10)+1;
+
+    burst--;
+    if(burst <= 0){
+        if(rand()%2){
+            kill(getppid(), SIGUSR2);   
+            pause();
+        }else{
+            _exit(0);
+        }
+    }
+}
+
+static void assign_cpu_if_idle(void){
+    if(cpu==-1 && qs>0){
+        cpu = q_pop();
+        P[cpu].st = ST_RUN;
+        P[cpu].slice_left = SLICE;
+    }
+}
+
+static void finish_or_rotate(void){
+    if(cpu==-1) return;
+
+    if(P[cpu].slice_left<=0){
+        P[cpu].st = ST_RDY;
+        P[cpu].slice_left = SLICE;
+        q_push(cpu);
+        cpu = -1;
+    }
+}
+
+static void on_tick(int sig){
+    ticks++;
+
+    assign_cpu_if_idle();
+
+    if(cpu!=-1){
+        P[cpu].slice_left--;
+        kill(P[cpu].pid, SIGUSR1);
+    }
+
+    for(int i=0;i<PROC_N;i++){
+        if(P[i].st==ST_BLK){
+            if(--P[i].io_wait<=0){
+                P[i].st=ST_RDY;
+                q_push(i);
+            }
+        }
+    }
+
+    for(int i=0;i<PROC_N;i++){
+        if(P[i].st==ST_RDY) P[i].waited++;
+    }
+
+    finish_or_rotate();
+
+    printf("T=%3d | CPU=%2d | RQ=%2d | DONE=%2d\n",
+           ticks, cpu, qs, done);
+}
+
+static void on_io_req(int sig){
+    if(cpu!=-1){
+        P[cpu].st = ST_BLK;
+        P[cpu].io_wait = (rand()%5)+1;
+        cpu = -1;
+    }
+}
+
+static void on_child_end(int sig){
+    pid_t p;
+    while((p=waitpid(-1,NULL,WNOHANG))>0){
+        for(int i=0;i<PROC_N;i++){
+            if(P[i].pid==p && P[i].st!=ST_END){
+                P[i].st = ST_END;
+                done++;
+            }
+        }
+    }
+}
+
+int main(void){
+    srand(time(NULL));
+
+    for(int i=0;i<PROC_N;i++){
+        pid_t c=fork();
+        if(c==0){
+            srand(getpid());
+            struct sigaction sa={0};
+            sa.sa_handler = child_step;
+            sigaction(SIGUSR1,&sa,NULL);
+            for(;;) pause();
+        }
+        P[i].pid = c;
+        P[i].st  = ST_RDY;
+        P[i].slice_left = SLICE;
+        P[i].io_wait = 0;
+        P[i].waited = 0;
+        q_push(i);
+    }
+
+    struct sigaction sa={0};
+    sa.sa_handler = on_tick;     sigaction(SIGALRM,&sa,NULL);
+    sa.sa_handler = on_io_req;   sigaction(SIGUSR2,&sa,NULL);
+    sa.sa_handler = on_child_end;sigaction(SIGCHLD,&sa,NULL);
+
+    struct itimerval it;
+    it.it_value.tv_sec=0; it.it_value.tv_usec=100000;
+    it.it_interval = it.it_value;
+    setitimer(ITIMER_REAL,&it,NULL);
+
+    while(done<PROC_N) pause();
+
+    int sum=0;
+    for(int i=0;i<PROC_N;i++) sum+=P[i].waited;
+    printf("\n[SUMMARY] Avg READY wait = %.2f ticks\n",
+           (double)sum/PROC_N);
+    return 0;
+}
